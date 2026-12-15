@@ -1,0 +1,65 @@
+# SAO LƯU HẰNG NGÀY (lớp bảo vệ ngoài máy chủ) — chạy 01:00 giờ Việt Nam.
+# Cần đặt ở GitHub → Settings → Secrets and variables → Actions:
+#   APP_URL               ví dụ https://on-luyen-thien-tan.onrender.com
+#   CRON_SECRET           trùng với biến CRON_SECRET trên Render
+#   DATABASE_URL          chuỗi kết nối Neon (dạng "Direct connection", không pooled)
+#   BACKUP_ENCRYPTION_KEY trùng với biến trên Render
+name: Sao lưu hằng ngày
+on:
+  schedule:
+    - cron: "0 18 * * *"     # 18:00 UTC = 01:00 giờ Việt Nam
+  workflow_dispatch: {}      # cho phép bấm chạy tay
+
+jobs:
+  sao-luu-trong-ung-dung:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gọi lệnh sao lưu của ứng dụng (tạo + tự kiểm tra bản sao lưu)
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o out.json -w "%{http_code}" --max-time 150 -X POST "$APP_URL/api/cron/backup" -H "X-Cron-Secret: $CRON_SECRET")
+            cat out.json; echo
+            [ "$code" = "200" ] && exit 0
+            echo "Lần $i lỗi (HTTP $code) — máy chủ có thể đang khởi động, thử lại sau 60 giây"; sleep 60
+          done
+          exit 1
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+
+  pg-dump-va-thu-phuc-hoi:
+    runs-on: ubuntu-latest
+    container: postgres:17
+    services:
+      thu:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: thu
+    steps:
+      - name: Xuất toàn bộ CSDL (pg_dump) và mã hóa
+        run: |
+          set -e
+          f="sao-luu-$(date -u +%Y-%m-%d).dump"
+          pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" -f "$f"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$f" -out "$f.enc" -pass env:BACKUP_ENCRYPTION_KEY
+          sha256sum "$f.enc" > "$f.enc.sha256"
+          echo "TEP=$f" >> "$GITHUB_ENV"
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+      - name: Diễn tập phục hồi vào CSDL trống (bản sao lưu chưa từng phục hồi thử thì chưa an toàn)
+        run: |
+          set -e
+          export PGPASSWORD=thu
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$TEP.enc" -out kiemtra.dump -pass env:BACKUP_ENCRYPTION_KEY
+          pg_restore --no-owner --no-privileges -h thu -U postgres -d postgres kiemtra.dump
+          psql -h thu -U postgres -d postgres -c "SELECT (SELECT count(*) FROM users) AS tai_khoan, (SELECT count(*) FROM attempts) AS bai_lam, (SELECT count(*) FROM results) AS ket_qua, (SELECT count(*) FROM questions) AS cau_hoi;"
+          rm -f kiemtra.dump "$TEP"
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+      - name: Lưu bản sao lưu (giữ 30 ngày)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sao-luu-${{ github.run_id }}
+          path: sao-luu-*.enc*
+          retention-days: 30

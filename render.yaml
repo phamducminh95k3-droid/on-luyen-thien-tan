@@ -1,0 +1,25 @@
+# Triển khai 1 lần bấm trên Render (New → Blueprint). Cơ sở dữ liệu dùng Neon (miễn phí, không hết hạn).
+services:
+  - type: web
+    name: on-luyen-thien-tan
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/ping        # KHÔNG chạm CSDL → Neon được ngủ khi không ai dùng
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false                   # dán chuỗi kết nối Neon khi tạo
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        sync: false                   # tự đặt, dùng lại trong GitHub Actions
+      - key: BACKUP_ENCRYPTION_KEY
+        sync: false                   # tự đặt và CẤT GIỮ ở nơi an toàn
+      - key: DB_POOL_MAX
+        value: "5"
